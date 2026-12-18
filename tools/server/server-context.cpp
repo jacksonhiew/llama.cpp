@@ -271,6 +271,9 @@ struct server_batch {
 struct server_slot {
     int id;
 
+    int64_t  last_prefill_us = 0;
+    uint64_t n_gen_at_prefill = 0;
+
     llama_context * ctx_tgt = nullptr;
     llama_context * ctx_dft = nullptr;
 
@@ -457,6 +460,8 @@ struct server_slot {
 
         spec_is_replay = false;
 
+        last_prefill_us = 0;
+        n_gen_at_prefill = 0;
         last_nl_pos    = 0;
         generated      = {};
         has_new_line   = false;
@@ -1188,6 +1193,7 @@ private:
 
     // slots / clients
     std::vector<server_slot> slots;
+    size_t next_prompt_slot = 0;
 
     int trace = 0;        // env: LLAMA_TRACE
     int slots_debug = 0;  // env: LLAMA_SERVER_SLOTS_DEBUG
@@ -3669,9 +3675,10 @@ private:
         return true;
     }
 
-    void iterate(std::vector<server_slot> & slots, std::function<void(server_slot &)> callback) {
+    void iterate(std::vector<server_slot> & slots, std::function<void(server_slot &)> callback, size_t start = 0) {
         for (int pass = 0; pass < 2; ++pass) {
-            for (auto & slot : slots) {
+            for (size_t i = 0; i < slots.size(); ++i) {
+                auto & slot = slots[(start + i) % slots.size()];
                 const bool is_child = slot.is_processing() && slot.task->is_child();
                 if (is_child != (pass == 1)) {
                     continue;
@@ -4245,6 +4252,25 @@ private:
 
         // next, batch any pending prompts without exceeding n_batch
         if (params_base.cont_batching || batch.size() == 0) {
+            // Count draft verification tokens as generation. Keep the full batch for pure prefill.
+            const int32_t budget = params_base.prefill_budget;
+            const int32_t target = params_base.decode_target_tps;
+            const bool mixed = budget > 0 && batch.size() > 0;
+            const int64_t now = mixed && target > 0 ? ggml_time_us() : 0;
+            int32_t limit = n_batch;
+            if (mixed) {
+                limit = batch.size() + std::min(budget, n_batch - batch.size());
+                // Allow decode-only rounds until each slot recovers its target rate.
+                // Admit another chunk after two seconds even if the target is unreachable.
+                for (const auto * slot : generating) {
+                    const int64_t elapsed = now - slot->last_prefill_us;
+                    if (slot->last_prefill_us && elapsed < 2000000 &&
+                            int64_t(slot->stats.n_gen - slot->n_gen_at_prefill) * 1000000 < elapsed * target) {
+                        limit = batch.size();
+                        break;
+                    }
+                }
+            }
             bool add_ok = true; // false means the batch is full, skip remaining slots
 
             iterate(slots, [&](server_slot & slot) {
@@ -4281,6 +4307,13 @@ private:
 
                     // used to determine the number of tokens added to the batch for the current slot
                     const auto n_tokens_prev = batch.size();
+                    // Preserve indivisible decision spans and multimodal chunks.
+                    const bool budgeted = budget > 0 && !input_tokens.has_mtmd && slot.can_split() &&
+                        (slot.task->type == SERVER_TASK_TYPE_COMPLETION || slot.task->type == SERVER_TASK_TYPE_INFILL);
+                    const int32_t prompt_limit = budgeted ? limit : n_batch;
+                    if (n_tokens_prev >= prompt_limit) {
+                        return;
+                    }
 
                     // TODO: maybe move branch to outside of this loop in the future
                     if (slot.state == SLOT_STATE_STARTED) {
@@ -4718,7 +4751,7 @@ private:
                     const int32_t n_decision_first = slot.task->type == SERVER_TASK_TYPE_DECISION ? slot.task->decision.pos_first() : -1;
 
                     // add prompt tokens for processing in the current batch
-                    while (slot.prompt.n_tokens() < slot.task->n_tokens() && batch.size() < n_batch) {
+                    while (slot.prompt.n_tokens() < slot.task->n_tokens() && batch.size() < prompt_limit) {
                         // get next token to process
                         llama_token cur_tok = input_tokens[slot.prompt.n_tokens()];
                         if (cur_tok == LLAMA_TOKEN_NULL) {
@@ -4793,6 +4826,15 @@ private:
 
                     // the number of tokens added to the batch for the current slot
                     const auto n_tokens_cur = batch.size() - n_tokens_prev;
+                    if (budgeted && n_tokens_cur > 0) {
+                        next_prompt_slot = (slot.id + 1) % slots.size();
+                        if (now) {
+                            for (auto * gen : generating) {
+                                gen->last_prefill_us = now;
+                                gen->n_gen_at_prefill = gen->stats.n_gen;
+                            }
+                        }
+                    }
 
                     const auto n_tokens_start = slot.prompt.n_tokens() - n_tokens_cur;
 
@@ -4856,7 +4898,7 @@ private:
                 if (!slot_batched) {
                     slot_batched = &slot;
                 }
-            });
+            }, next_prompt_slot);
         }
     }
 

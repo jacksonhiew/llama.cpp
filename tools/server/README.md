@@ -180,6 +180,8 @@ For the full list of features, please refer to [server's changelog](https://gith
 | `--spm-infill` | use Suffix/Prefix/Middle pattern for infill (instead of Prefix/Suffix/Middle) as some models prefer this. (default: disabled) |
 | `--pooling {none,mean,cls,last,rank}` | pooling type for embeddings, use model default if unspecified<br/>(env: LLAMA_ARG_POOLING) |
 | `-np, --parallel N` | number of server slots (default: -1, -1 = auto)<br/>(env: LLAMA_ARG_N_PARALLEL) |
+| `--prefill-budget N` | Limit the total number of splittable text completion and infill prompt tokens added alongside generation per iteration. Positive values rotate prompt slots between iterations. Pure prefill retains the full batch size. Requires continuous batching for mixed batches. Default: 0 (disabled).<br/>(env: LLAMA_ARG_PREFILL_BUDGET) |
+| `--decode-target-tps N` | With a positive prefill budget, defer the next text chunk until each generating slot averages N tokens/s since the previous chunk or two seconds have elapsed. This is a soft target checked between iterations. Default: 0 (disabled).<br/>(env: LLAMA_ARG_DECODE_TARGET_TPS) |
 | `-cb, --cont-batching, -nocb, --no-cont-batching` | whether to enable continuous batching (a.k.a dynamic batching) (default: enabled)<br/>(env: LLAMA_ARG_CONT_BATCHING) |
 | `-mm, --mmproj FILE` | path to a multimodal projector file. see tools/mtmd/README.md<br/>note: if -hf is used, this argument can be omitted<br/>(env: LLAMA_ARG_MMPROJ) |
 | `-mmu, --mmproj-url URL` | URL to a multimodal projector file. see tools/mtmd/README.md<br/>(env: LLAMA_ARG_MMPROJ_URL) |

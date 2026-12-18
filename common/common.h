@@ -603,6 +603,8 @@ struct common_params {
     bool escape            = true;  // escape "\n", "\r", "\t", "\'", "\"", and "\\"
     bool multiline_input   = false; // reverse the usage of `\`
     bool simple_io         = false; // improves compatibility with subprocesses and limited consoles
+    int32_t prefill_budget = 0; // shared text prompt tokens per iteration during generation (0 = unlimited)
+    int32_t decode_target_tps = 0; // soft per-slot target between mixed batches
     bool cont_batching     = true;  // insert new sequences for decoding on-the-fly
     bool no_perf           = false; // disable performance metrics
     bool show_timings      = true;  // show timing information on CLI
